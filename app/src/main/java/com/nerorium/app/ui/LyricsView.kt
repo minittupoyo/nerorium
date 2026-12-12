@@ -14,7 +14,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
@@ -54,6 +53,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val ANCHOR = 0.2f
@@ -66,12 +66,39 @@ private fun <T> interludeSpec(delay: Int = 0) = tween<T>(450, delay, FastOutSlow
 
 private const val STAGGER_MS = 120
 
-private const val WAVE_MS = 600f
-private const val WAVE_STEP_MS = 45f
-private const val WAVE_MAX_LINES = 8
+private const val SPRING_K = 90f
+private const val SPRING_C = 19f
+private const val LAG_STEP_MS = 45L
+private const val LAG_ROWS = 8
+private const val HISTORY = 128
 
-// 行が切り替わったときの追従スクロール分を、アンカーから遠い行ほど遅らせて戻す
-private class Wave(val start: Long, val shift: Float, val anchor: Int)
+// 行ごとに少し遅れた時点のスクロール位置で描画し、アンカーから遠い行ほど遅れて波打たせる
+private class ScrollHistory {
+    val times = LongArray(HISTORY)
+    val offsets = FloatArray(HISTORY)
+    var head = 0
+    var count = 0
+
+    fun clear() {
+        count = 0
+    }
+
+    fun add(t: Long, s: Float) {
+        head = (head + 1) % HISTORY
+        times[head] = t
+        offsets[head] = s
+        if (count < HISTORY) count++
+    }
+
+    fun at(t: Long): Float {
+        var idx = head
+        for (k in 0 until count) {
+            idx = (head - k + HISTORY) % HISTORY
+            if (times[idx] <= t) return offsets[idx]
+        }
+        return offsets[idx]
+    }
+}
 
 @Composable
 fun LyricsView(
@@ -172,65 +199,56 @@ private fun SyncedLyrics(
     // 末尾の空行は間奏にせず、直前の行を追う
     val trackIndex = if (endsBlank && index == lastIndex) lastIndex - 1 else index
 
-    var waves by remember { mutableStateOf(emptyList<Wave>()) }
-    var clock by remember { mutableLongStateOf(0L) }
+    val history = remember { ScrollHistory() }
+    val lag = remember { FloatArray(LAG_ROWS + 1) }
+    var tick by remember { mutableLongStateOf(0L) }
     val currentTrack by rememberUpdatedState(trackIndex)
 
-    // 毎フレーム現在行をアンカー位置に保つ。行が変わった瞬間だけ、ずれ分をウェーブとして行ごとに遅らせて戻す
+    // 毎フレーム現在行をアンカー位置へばねで追う。行の高さが変わっても追従できる
     LaunchedEffect(manual) {
         if (manual) {
-            waves = emptyList()
+            lag.fill(0f)
+            tick++
             return@LaunchedEffect
         }
-        var last = -1
+        var velocity = 0f
+        var scrolled = 0f
+        var last = 0L
+        var lagging = false
+        history.clear()
         while (true) {
             val t = withFrameNanos { it }
-            if (waves.isNotEmpty()) {
-                clock = t
-                if ((t - waves[0].start) / 1e6f >= WAVE_MS + WAVE_MAX_LINES * WAVE_STEP_MS) {
-                    waves = waves.drop(1)
-                }
-            }
+            val dt = if (last == 0L) 1f / 60 else ((t - last) / 1e9f).coerceAtMost(0.032f)
+            last = t
             if (dragged) continue
             val i = currentTrack.coerceAtLeast(0)
             val info = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == i }
             if (info == null) {
                 list.animateScrollToItem(i)
-                last = i
+                velocity = 0f
+                history.clear()
+                lag.fill(0f)
+                tick = t
                 continue
             }
-            val viewport = list.layoutInfo.viewportSize.height
-            val err = info.offset + list.layoutInfo.beforeContentPadding - viewport * ANCHOR
-            val step = i != last
-            val first = last == -1
-            last = i
-            when {
-                abs(err) < 0.5f -> Unit
-                step && !first && abs(err) <= viewport * 0.9f && waves.size < 4 -> {
-                    val consumed = list.scrollBy(err)
-                    if (abs(consumed) > 0.5f) {
-                        waves = waves + Wave(t, consumed, i)
-                        clock = t
-                    }
-                }
-                step -> list.animateScrollBy(err, tween(450, easing = FastOutSlowInEasing))
-                else -> list.scrollBy(err)
-            }
-        }
-    }
+            val err = info.offset + list.layoutInfo.beforeContentPadding - list.layoutInfo.viewportSize.height * ANCHOR
+            // 整数ピクセルの丸めで振動しないよう、1px未満の誤差は追わない
+            val settled = abs(err) < 1f
+            if (settled) velocity = 0f else velocity += (SPRING_K * err - SPRING_C * velocity) * dt
+            val consumed = if (settled) 0f else list.scrollBy(velocity * dt)
+            if (consumed == 0f && !settled) velocity = 0f
+            scrolled += consumed
+            history.add(t, scrolled)
 
-    fun waveOffset(index: Int): Float {
-        val ws = waves
-        if (ws.isEmpty()) return 0f
-        val now = clock
-        var sum = 0f
-        for (k in ws.indices) {
-            val w = ws[k]
-            val rel = (index - w.anchor).coerceIn(0, WAVE_MAX_LINES)
-            val p = (((now - w.start) / 1e6f - rel * WAVE_STEP_MS) / WAVE_MS).coerceIn(0f, 1f)
-            sum += w.shift * (1f - FastOutSlowInEasing.transform(p))
+            var any = false
+            for (r in 1..LAG_ROWS) {
+                // 文字がにじまないよう整数ピクセルに丸める
+                lag[r] = (scrolled - history.at(t - r * LAG_STEP_MS * 1_000_000L)).roundToInt().toFloat()
+                if (lag[r] != 0f) any = true
+            }
+            if (any || lagging) tick = t
+            lagging = any
         }
-        return sum
     }
 
     BoxWithConstraints(modifier) {
@@ -242,7 +260,13 @@ private fun SyncedLyrics(
             modifier = Modifier.fillMaxSize(),
         ) {
             itemsIndexed(lines, contentType = { _, l -> l.text.isBlank() }) { i, line ->
-                Box(Modifier.graphicsLayer { translationY = waveOffset(i) }) {
+                Box(
+                    Modifier.graphicsLayer {
+                        @Suppress("UNUSED_EXPRESSION")
+                        tick
+                        translationY = lag[(i - currentTrack).coerceIn(0, LAG_ROWS)]
+                    },
+                ) {
                 if (line.text.isBlank()) {
                     val end = lines.getOrNull(i + 1)?.timeMs ?: (line.timeMs + 5000)
                     // 短い空行と末尾の空行は間奏として扱わない
