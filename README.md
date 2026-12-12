@@ -32,6 +32,21 @@ JDK 21とAndroid SDKが必要です。
 
 初回は `local.properties` に `sdk.dir` を設定してください。
 
+## リリース
+
+`v1.2.3` のようなタグをプッシュすると、GitHub Actionsが署名済みAPKをビルドして、GitHub Releaseに添付します。`v1.2.3-beta.1` のようにハイフンを含むタグは、プレリリースになります。
+
+リポジトリのSecretsに、次の4つを設定してください。
+
+| Secret | 内容 |
+|---|---|
+| `SIGNING_KEYSTORE_BASE64` | キーストアファイルをbase64エンコードした文字列 |
+| `SIGNING_STORE_PASSWORD` | キーストアのパスワード |
+| `SIGNING_KEY_ALIAS` | 鍵のエイリアス |
+| `SIGNING_KEY_PASSWORD` | 鍵のパスワード |
+
+プッシュとプルリクエストでは、CIがlintとリリースビルドを実行します。
+
 ## 技術構成
 
 - Kotlin、Jetpack Compose、Material 3
