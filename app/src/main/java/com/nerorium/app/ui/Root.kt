@@ -1,5 +1,6 @@
 package com.nerorium.app.ui
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -26,7 +27,11 @@ import kotlinx.coroutines.launch
 fun NeroriumRoot(app: NeroriumApp) {
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     val ctx = LocalContext.current
-    val scheme = if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+    val scheme = when {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> if (dark) darkColorScheme() else lightColorScheme()
+        dark -> dynamicDarkColorScheme(ctx)
+        else -> dynamicLightColorScheme(ctx)
+    }
 
     MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize()) {
