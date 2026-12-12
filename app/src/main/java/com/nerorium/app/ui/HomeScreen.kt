@@ -42,7 +42,7 @@ import com.nerorium.app.data.SubsonicClient
 import com.nerorium.app.player.PlayerController
 import kotlinx.coroutines.delay
 
-private enum class HomeTab(@StringRes val label: Int) {
+private enum class HomeTab(@param:StringRes val label: Int) {
     Albums(R.string.albums), Artists(R.string.artists), Playlists(R.string.playlists), Favorites(R.string.favorites), Search(R.string.search),
 }
 
